@@ -23,13 +23,19 @@
 
 /* 1.3: local character pads, adequate touch targets and narrow-screen layout. */
 .card-keys{margin:12px 0 0;padding:9px;gap:6px;min-width:0}.card-keys>span{flex:1 0 100%;margin:0}.card-keys button{width:44px;height:44px;min-width:44px;touch-action:manipulation}.card-keys button:focus-visible{outline:2px solid #086f67;outline-offset:2px}.answer-field{min-width:0}.exam-answer{scroll-margin-block:100px 40px}
+
+/* Stable viewport targets for the four-corner gesture, including iPadOS. */
+.guard-veil{overflow:hidden;padding:clamp(12px,3vw,24px);overscroll-behavior:contain}
+.guard-veil .modal{max-height:100%;overscroll-behavior:contain}
+.guard-veil .guard-corners{z-index:3}
+@media (pointer:coarse){.guard-veil .guard-corner{width:min(88px,24vw);height:min(88px,24vh)}.guard-veil .corner-0,.guard-veil .corner-3{width:calc(min(88px,24vw) + env(safe-area-inset-left,0px))}.guard-veil .corner-1,.guard-veil .corner-2{width:calc(min(88px,24vw) + env(safe-area-inset-right,0px))}.guard-veil .corner-0,.guard-veil .corner-1{height:calc(min(88px,24vh) + env(safe-area-inset-top,0px))}.guard-veil .corner-2,.guard-veil .corner-3{height:calc(min(88px,24vh) + env(safe-area-inset-bottom,0px))}}
 </style>
 </head>
 <body>
 <a href="#main" class="skip">Přejít k obsahu</a>
 <header class="topbar"><div class="top-inner"><div class="brand"><span class="brandmark" aria-hidden="true">P<span>·</span></span><div><strong>PASAPORTE</strong><span>AVENTURA 2 <i> / </i> UNIDAD 01</span></div></div><div class="topmeta"><span class="local-dot" aria-hidden="true"></span><span id="top-status">Připraveno offline</span><span id="elapsed" class="clock" hidden></span></div></div></header>
 <main id="main" tabindex="-1"></main>
-<footer class="site-footer"><span>Španělština · <span id="footer-group"></span> · A2+–B1</span><span>De cinco estrellas <b>✦</b> Test 1.3.0</span></footer>
+<footer class="site-footer"><span>Španělština · <span id="footer-group"></span> · A2+–B1</span><span>De cinco estrellas <b>✦</b> Test 1.3.2</span></footer>
 <div id="live" class="sr-only" role="status" aria-live="polite"></div>
 <div id="overlay-root"></div>
 <noscript><div class="notice">Pro spuštění testu je potřeba povolit JavaScript.</div></noscript>
@@ -909,7 +915,7 @@ if(typeof module!=='undefined'&&module.exports) module.exports=Core;
 </script>
 <script>'use strict';
 const BANK=JSON.parse(document.getElementById('exam-data').textContent);
-const APP_VERSION='1.3.0';
+const APP_VERSION='1.3.2';
 const DEFAULT_GROUP='4A4';
 // Keep the 1.2 storage key; incompatible records are preserved and rejected, never silently replaced.
 const EXAM_ID='aventura2-l1-pasaporte-2026-02';
@@ -922,10 +928,18 @@ const TOTAL=BANK.sections.reduce((n,sec)=>n+Core.sectionMax(sec),0);
 const qNumbers=new Map(BANK.sections.flatMap(sec=>sec.questions).map((q,i)=>[q.id,i+1]));
 let state=null,lastRaw=null,pendingState=null,loadError='',fatalReason='',owned=false,lockKind='',releaseHeld=null;
 let busy=false,sessionRunning=false,fullscreenStarted=false,pausedId=null,modalKind='',feedbackMode='ask',lastField=null,exportBusy=false;
-let channel=null,heartbeat=null,resizeTimer=null,blurTimer=null,orientationUntil=0,focusBeforeModal=null;
+let channel=null,heartbeat=null,resizeTimer=null,blurTimer=null,fullscreenTimer=null,orientationUntil=0,focusBeforeModal=null;
+const mobileGuard=/iPad|iPhone|iPod|Android|Mobile/i.test(navigator.userAgent||'')||(/Mac/i.test((navigator.platform||'')+' '+(navigator.userAgent||''))&&navigator.maxTouchPoints>1);
+// Apple desktop browsers can show native fullscreen prompts while the user is editing.
+// Use a normal maximized window on macOS, but retain desktop focus and width guards.
+const macDesktopGuard=!mobileGuard&&/Macintosh|MacIntel|MacPPC|Mac68K|Mac OS X/i.test((navigator.platform||'')+' '+(navigator.userAgent||''));
+const forceFullscreen=!mobileGuard&&!macDesktopGuard;
+const nativeTouch=mobileGuard&&(typeof window.TouchEvent==='function'||'ontouchstart' in window);
+let narrowEpisode=false,mobileBlurEpisode=false,lastTouchAt=-Infinity;
+function cancelGuardTimers(){clearTimeout(resizeTimer);clearTimeout(blurTimer);clearTimeout(fullscreenTimer);resizeTimer=blurTimer=fullscreenTimer=null;}
 const guardGesture={step:0,startedAt:0,pointer:null,until:0,eventId:null};
 const peerResponses=new Set();
-const caps={storage:false,webLocks:!!navigator.locks?.request,broadcast:!!window.BroadcastChannel,fullscreen:!!document.fullscreenEnabled,lock:'none',screenGuard:'heuristika šířky okna',guardUnlock:'učitelské gesto a potvrzení',runtime:'offline'};
+const caps={storage:false,webLocks:!!navigator.locks?.request,broadcast:!!window.BroadcastChannel,fullscreen:!!document.fullscreenEnabled,fullscreenPolicy:forceFullscreen?'API celá obrazovka, pokud je dostupná':macDesktopGuard?'macOS: bez vynucení celé obrazovky; fokus a šířka zůstávají':'mobilní: bez vynucení celé obrazovky',lock:'none',screenGuard:mobileGuard?'mobilní: stabilní zúžení jednou za epizodu; fokus jen záznam':'heuristika šířky okna',guardUnlock:'učitelské gesto a potvrzení',runtime:'offline'};
 const dateText=t=>new Date(t).toLocaleString('cs-CZ',{timeZone:'Europe/Prague',dateStyle:'medium',timeStyle:'short'});
 const elapsedText=ms=>{const sec=Math.max(0,Math.floor(ms/1000));return Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');};
 const pointsText=n=>Number(n).toLocaleString('cs-CZ',{maximumFractionDigits:1});
@@ -940,7 +954,7 @@ function shuffled(n,salt) {
 }
 function loadStored() {
   loadError='';fatalReason='';pendingState=null;
-  resetGuardGesture();pausedId=null;
+  cancelGuardTimers();resetGuardGesture();pausedId=null;narrowEpisode=false;mobileBlurEpisode=false;
   try {Core.verifyBank(BANK);}catch(e){loadError=String(e.message||e);fatalReason='content';return;}
   try {
     lastRaw=localStorage.getItem(KEY);
@@ -982,22 +996,55 @@ function recordGuardCorner(corner,now=Date.now()) {
   }
 }
 function guardPointerDown(event) {
+  if((nativeTouch&&event.pointerType==='touch')||(event.pointerType==='mouse'&&Date.now()-lastTouchAt<500))return;
   if(!active()||!pausedId||modalKind!=='pause'||busy||guardAuthorized())return;
   if(!event.isTrusted||event.isPrimary===false||event.button!==0||guardGesture.pointer){resetGuardGesture();return;}
   const corner=guardCorner(event.target);
   if(corner<0||corner>3){resetGuardGesture();return;}
   event.preventDefault();
-  guardGesture.pointer={id:event.pointerId,corner,time:Date.now(),x:event.clientX,y:event.clientY};
+  guardGesture.pointer={source:'pointer',id:event.pointerId,corner,time:Date.now(),x:event.clientX,y:event.clientY};
 }
 function guardPointerMove(event) {
   const p=guardGesture.pointer;
-  if(p&&p.id===event.pointerId&&Math.hypot(event.clientX-p.x,event.clientY-p.y)>20)resetGuardGesture();
+  if(p?.source==='pointer'&&p.id===event.pointerId&&Math.hypot(event.clientX-p.x,event.clientY-p.y)>20)resetGuardGesture();
 }
 function guardPointerUp(event) {
-  const p=guardGesture.pointer;guardGesture.pointer=null;
-  if(!p)return;
+  const p=guardGesture.pointer;if(p?.source!=='pointer')return;guardGesture.pointer=null;
   if(!event.isTrusted||event.isPrimary===false||event.button!==0||p.id!==event.pointerId||guardCorner(event.target)!==p.corner||Date.now()-p.time>1200||Math.hypot(event.clientX-p.x,event.clientY-p.y)>20){resetGuardGesture();return;}
   event.preventDefault();recordGuardCorner(p.corner);
+}
+// iOS/iPadOS may cancel pointer events at the edge of the visual viewport.
+// Use one input family per finger; still require a trusted, short, single tap.
+function guardTouchStart(event) {
+  if(!nativeTouch||!active()||!pausedId||modalKind!=='pause'||busy||guardAuthorized())return;
+  lastTouchAt=Date.now();
+  if(!event.isTrusted||event.touches.length!==1||event.changedTouches.length!==1||guardGesture.pointer){resetGuardGesture();return;}
+  const t=event.changedTouches[0],corner=guardCorner(event.target);
+  if(corner<0||corner>3){resetGuardGesture();return;}
+  if(event.cancelable)event.preventDefault();
+  guardGesture.pointer={source:'touch',id:t.identifier,corner,time:Date.now(),x:t.clientX,y:t.clientY};
+}
+function guardTouchMove(event) {
+  const p=guardGesture.pointer;if(p?.source!=='touch')return;
+  const t=Array.from(event.touches).find(t=>t.identifier===p.id);
+  if(!event.isTrusted||event.touches.length!==1||!t||Math.hypot(t.clientX-p.x,t.clientY-p.y)>20)resetGuardGesture();
+  else if(event.cancelable)event.preventDefault();
+}
+function guardTouchEnd(event) {
+  const p=guardGesture.pointer;if(p?.source!=='touch')return;
+  guardGesture.pointer=null;lastTouchAt=Date.now();
+  const t=Array.from(event.changedTouches).find(t=>t.identifier===p.id);
+  // Touch Events retain the original target; confirm the finger is still within its zone.
+  const target=t&&(document.elementFromPoint?.(t.clientX,t.clientY)||event.target);
+  if(!event.isTrusted||event.touches.length!==0||event.changedTouches.length!==1||!t||guardCorner(target)!==p.corner||Date.now()-p.time>1200||Math.hypot(t.clientX-p.x,t.clientY-p.y)>20){resetGuardGesture();return;}
+  if(event.cancelable)event.preventDefault();
+  recordGuardCorner(p.corner);
+}
+function syncGuardViewport(){
+  if(modalKind!=='pause')return;
+  const veil=$('#overlay-root .veil'),v=window.visualViewport;
+  if(!veil||!v||!Number.isFinite(v.width)||!Number.isFinite(v.height)||v.width<=0||v.height<=0)return;
+  Object.assign(veil.style,{top:(v.offsetTop||0)+'px',left:(v.offsetLeft||0)+'px',width:v.width+'px',height:v.height+'px',right:'auto',bottom:'auto'});
 }
 function checkOwnership() {
   if(!owned)return false;
@@ -1071,15 +1118,32 @@ async function acquireLock() {
   return acquireFallback();
 }
 function requestFull() {
+  if(!forceFullscreen)return Promise.resolve(false);
   if(document.fullscreenElement)return Promise.resolve(true);
   if(!document.fullscreenEnabled||!document.documentElement.requestFullscreen)return Promise.resolve(false);
   try{return document.documentElement.requestFullscreen().then(()=>true).catch(()=>false);}catch{return Promise.resolve(false);}
 }
-function narrowWindow() {
-  if(Date.now()<orientationUntil)return false;
+function widthRatio() {
   const available=window.screen.availWidth||window.screen.width||0;
-  const width=window.outerWidth||document.documentElement.clientWidth;
-  return available>450&&width>0&&width/available<0.70;
+  // The keyboard changes visualViewport height, not layout width. Never use height
+  // or visualViewport.width (pinch zoom) to classify a mobile split screen.
+  const width=mobileGuard?(document.documentElement.clientWidth||window.innerWidth):(window.outerWidth||document.documentElement.clientWidth);
+  return available>450&&width>0?width/available:1;
+}
+function narrowWindow() {return Date.now()>=orientationUntil&&widthRatio()<0.70;}
+function scheduleWidthCheck(delay=mobileGuard?1600:850){
+  clearTimeout(resizeTimer);
+  const wait=Math.max(delay,orientationUntil-Date.now()+100);
+  resizeTimer=setTimeout(()=>{
+    resizeTimer=null;if(!active()||document.visibilityState!=='visible')return;
+    if(mobileGuard){
+      if(widthRatio()>=0.80)narrowEpisode=false;
+      if(narrowWindow()&&!narrowEpisode){narrowEpisode=true;pause('rozměry','Stabilní výrazné zúžení mobilního okna; možné dělené zobrazení. Jde o heuristiku.');}
+    }else if(narrowWindow())pause('rozměry','Výrazně zúžené okno; možné dělené zobrazení.');
+  },wait);
+}
+function guardCanResume(){
+  return document.visibilityState==='visible'&&(mobileGuard||(document.hasFocus()&&!narrowWindow()));
 }
 async function startOrResume() {
   if(busy||fatalReason)return;
@@ -1108,7 +1172,9 @@ async function startOrResume() {
   }else {
     next=Core.clone(state);
     next.guard=guardRecord(next);
-    fullscreenStarted=fullscreenStarted||!!next.guard?.requireFullscreen||!!next.capabilities?.fullscreenStarted;
+    fullscreenStarted=forceFullscreen&&(fullscreenStarted||!!next.guard?.requireFullscreen||!!next.capabilities?.fullscreenStarted);
+    if(!forceFullscreen&&next.guard)next.guard.requireFullscreen=false;
+    if(macDesktopGuard&&state.capabilities?.fullscreenStarted)addEvent(next,'kompatibilita macOS','Starší požadavek na režim celé obrazovky byl zrušen. Skrytí karty, ztráta fokusu a zúžení okna zůstávají sledovány.');
     addEvent(next,'obnovení','Pokračování v témže uloženém pokusu.');
     ensureRecoveryGuard(next,'Opětovné otevření nedokončeného pokusu; před pokračováním je nutné potvrzení gestem.');
     next.capabilities={...caps,fullscreenStarted};
@@ -1116,7 +1182,8 @@ async function startOrResume() {
   pausedId=next.guard?.eventId||null;
   if(!write(next)){busy=false;return;}
   busy=false;fatalReason='';sessionRunning=true;clearOverlay();render();
-  setTimeout(()=>{if(active()&&narrowWindow())pause('rozměry','Výrazně zúžené okno; možné dělené zobrazení.');},700);
+  if(document.visibilityState==='hidden')pause('skrytí karty','Stránka byla při zahájení ve skrytém stavu.',true);
+  else scheduleWidthCheck(mobileGuard?1600:700);
 }
 function addEvent(next,type,detail,extra={}) {
   if(next.events.length>=500){next.extraEvents=(next.extraEvents||0)+1;return null;}
@@ -1127,11 +1194,14 @@ function ensureRecoveryGuard(next,detail) {
   const event=addEvent(next,'bezpečnostní obnova',detail,{endedAt:null,durationMs:null});
   next.guard={eventId:event?.id||'overflow',startedAt:event?.time||Date.now(),requireFullscreen:fullscreenStarted};
 }
-function pause(type,detail) {
+function pause(type,detail,hard=type==='skrytí karty'||type==='opuštění stránky') {
   if(!active())return;
-  resetGuardGesture();
+  const alreadyPaused=!!pausedId;
+  // A repeated resize/focus/fullscreen notification must not destroy an ongoing gesture
+  // or rebuild its touch targets. A genuine hide/page departure always revokes it.
+  if(!alreadyPaused||hard)resetGuardGesture();
   const next=Core.clone(state);
-  if(pausedId) {
+  if(alreadyPaused) {
     const old=next.events.find(e=>e.id===pausedId);
     if(old&&!old.type.split(' + ').includes(type)){old.type+=' + '+type;old.detail+=' '+detail;if(!write(next))return;}
   }else {
@@ -1139,24 +1209,35 @@ function pause(type,detail) {
     next.guard={eventId:pausedId,startedAt:event?.time||Date.now(),requireFullscreen:fullscreenStarted};
     if(!write(next))return;
   }
-  showPause();
+  if(!alreadyPaused||hard||modalKind!=='pause')showPause();
+}
+function logMobileBlur(){
+  if(!active()||pausedId||mobileBlurEpisode||document.visibilityState!=='visible'||document.hasFocus())return;
+  mobileBlurEpisode=true;
+  const next=Core.clone(state);
+  addEvent(next,'mobilní fokus (informativní)','Prohlížeč hlásí ztrátu fokusu při viditelné stránce. Nejde o spolehlivý důkaz opuštění testu.');
+  write(next);
 }
 async function resumeGuard() {
   if(busy||!guardAuthorized())return;busy=true;
   const b=$('[data-action="resume-guard"]');if(b)b.disabled=true;
-  if(document.visibilityState!=='visible'||!document.hasFocus()){busy=false;resetGuardGesture();showPause();return;}
-  if(narrowWindow()){busy=false;showPause('Nejprve zvětšete okno nebo vypněte dělené zobrazení.');return;}
-  if(fullscreenStarted&&!document.fullscreenElement) {
+  if(document.visibilityState!=='visible'||(!mobileGuard&&!document.hasFocus())){busy=false;resetGuardGesture();showPause();return;}
+  if(!mobileGuard&&narrowWindow()){busy=false;showPause('Nejprve zvětšete okno nebo vypněte dělené zobrazení.');return;}
+  if(forceFullscreen&&fullscreenStarted&&!document.fullscreenElement) {
     const ok=await requestFull();
     if(!ok){busy=false;showPause('Návrat do celé obrazovky se nepodařil. Povolte jej a potvrďte pokračování znovu.');return;}
   }
-  if(!guardAuthorized()||document.visibilityState!=='visible'||!document.hasFocus()||narrowWindow()){busy=false;if(active()&&pausedId)showPause();return;}
+  if(!guardAuthorized()||!guardCanResume()){busy=false;if(active()&&pausedId)showPause();return;}
   const next=Core.clone(state),event=next.events.find(e=>e.id===pausedId);
   if(event){event.endedAt=Date.now();event.durationMs=event.endedAt-event.time;}
   next.guard=null;
-  addEvent(next,'odemčení potvrzené gestem','Pokračování potvrzeno po gestu. Odpovědi a body zůstávají beze změny.');
+  const acknowledgedNarrow=mobileGuard&&widthRatio()<0.80&&(narrowEpisode||widthRatio()<0.70);
+  addEvent(next,'odemčení potvrzené gestem','Pokračování potvrzeno po gestu. Odpovědi a body zůstávají beze změny.'+(acknowledgedNarrow?' Učitel potvrdil pokračování při stále zúženém mobilním okně; stejná epizoda se nebude opakovaně blokovat.':''));
+  if(mobileGuard){narrowEpisode=!!acknowledgedNarrow;mobileBlurEpisode=!document.hasFocus();}
+  cancelGuardTimers();
   if(!write(next)){busy=false;return;}
-  pausedId=null;busy=false;clearOverlay();say('Můžeš pokračovat. Odpovědi zůstaly uložené.');
+  pausedId=null;busy=false;clearOverlay(false);say('Můžeš pokračovat. Odpovědi zůstaly uložené.');
+  scheduleWidthCheck();
 }
 function updateAnswer(qid,response) {
   if(!active()||state.phase!=='active'||pausedId||modalKind)return false;
@@ -1264,18 +1345,45 @@ function installGuards() {
   document.addEventListener('pointerdown',guardPointerDown,{capture:true,passive:false});
   document.addEventListener('pointermove',guardPointerMove,{capture:true,passive:true});
   document.addEventListener('pointerup',guardPointerUp,{capture:true,passive:false});
-  document.addEventListener('pointercancel',()=>{if(guardGesture.pointer)resetGuardGesture();},true);
-  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')pause('skrytí karty','Stránka přešla do skrytého stavu.');});
-  window.addEventListener('blur',()=>{resetGuardGesture(true);clearTimeout(blurTimer);blurTimer=setTimeout(()=>{if(!document.hasFocus())pause('ztráta fokusu','Okno testu nebylo aktivní. Příčina není určena.');},650);});
-  window.addEventListener('focus',()=>clearTimeout(blurTimer));
-  document.addEventListener('fullscreenchange',()=>{if(fullscreenStarted&&active()&&!document.fullscreenElement)setTimeout(()=>{if(!document.fullscreenElement)pause('celá obrazovka','Opuštění režimu celé obrazovky.');},250);});
-  window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(narrowWindow())pause('rozměry','Výrazně zúžené okno; možné dělené zobrazení.');},850);});
-  const onOrientation=()=>{resetGuardGesture(true);orientationUntil=Date.now()+1800;setTimeout(()=>{if(narrowWindow())pause('rozměry','Zúžené okno po otočení zařízení; možné dělené zobrazení.');},1900);};window.addEventListener('orientationchange',onOrientation);screen.orientation?.addEventListener?.('change',onOrientation);
+  document.addEventListener('pointercancel',()=>{if(guardGesture.pointer?.source==='pointer')resetGuardGesture();},true);
+  if(nativeTouch){
+    document.addEventListener('touchstart',guardTouchStart,{capture:true,passive:false});
+    document.addEventListener('touchmove',guardTouchMove,{capture:true,passive:false});
+    document.addEventListener('touchend',guardTouchEnd,{capture:true,passive:false});
+    document.addEventListener('touchcancel',()=>{if(guardGesture.pointer?.source==='touch')resetGuardGesture();},true);
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='hidden'){cancelGuardTimers();pause('skrytí karty','Stránka přešla do skrytého stavu.',true);}
+    else {syncGuardViewport();scheduleWidthCheck();}
+  });
+  window.addEventListener('blur',()=>{
+    clearTimeout(blurTimer);
+    if(!mobileGuard)resetGuardGesture(true);
+    blurTimer=setTimeout(()=>{
+      blurTimer=null;if(!active()||document.visibilityState!=='visible'||document.hasFocus())return;
+      if(mobileGuard)logMobileBlur();
+      else pause('ztráta fokusu','Okno testu nebylo aktivní. Příčina není určena.');
+    },650);
+  });
+  window.addEventListener('focus',()=>{clearTimeout(blurTimer);mobileBlurEpisode=false;});
+  document.addEventListener('fullscreenchange',()=>{
+    if(!forceFullscreen)return;
+    clearTimeout(fullscreenTimer);
+    if(fullscreenStarted&&active()&&!document.fullscreenElement)fullscreenTimer=setTimeout(()=>{if(!document.fullscreenElement)pause('celá obrazovka','Opuštění režimu celé obrazovky.');},250);
+  });
+  window.addEventListener('resize',()=>{syncGuardViewport();scheduleWidthCheck();});
+  const onOrientation=()=>{
+    if(!mobileGuard)resetGuardGesture(true);
+    orientationUntil=Date.now()+1800;syncGuardViewport();scheduleWidthCheck(1900);
+  };
+  window.addEventListener('orientationchange',onOrientation);screen.orientation?.addEventListener?.('change',onOrientation);
+  window.visualViewport?.addEventListener?.('resize',syncGuardViewport);
+  window.visualViewport?.addEventListener?.('scroll',syncGuardViewport);
   window.addEventListener('storage',e=>{
     if(e.key===KEY&&e.newValue!==lastRaw&&active()){fatalReason='conflict';sessionRunning=false;renderFatal();}
   });
   window.addEventListener('beforeunload',event=>{if(active()){event.preventDefault();event.returnValue='';}});
-  window.addEventListener('pagehide',()=>{if(active())pause('opuštění stránky','Pokus byl přerušen opuštěním nebo obnovením stránky.');resetGuardGesture();sessionRunning=false;releaseLock();});
+  window.addEventListener('pagehide',()=>{cancelGuardTimers();if(active())pause('opuštění stránky','Pokus byl přerušen opuštěním nebo obnovením stránky.',true);resetGuardGesture();sessionRunning=false;releaseLock();});
   window.addEventListener('pageshow',event=>{if(event.persisted){sessionRunning=false;pausedId=null;clearOverlay();loadStored();render();}});
   document.addEventListener('paste',event=>{
     if(active()&&event.target.matches('.exam-answer')){event.preventDefault();const next=Core.clone(state);addEvent(next,'vložení textu','Vložení ze schránky do odpovědi bylo zablokováno.');write(next);say('Odpověď napiš přímo do pole.');}
@@ -1354,22 +1462,32 @@ function render() {
 function showOverlay(kind,html) {
   if(!modalKind)focusBeforeModal=document.activeElement;
   if(kind!=='pause')resetGuardGesture();
-  modalKind=kind;$('#main').inert=true;document.body.style.overflow='hidden';
+  const firstPause=kind==='pause'&&modalKind!=='pause';
+  modalKind=kind;
+  if(firstPause&&mobileGuard&&document.activeElement?.matches?.('input,textarea,[contenteditable="true"]'))document.activeElement.blur?.();
+  $('#main').inert=true;document.body.style.overflow='hidden';
   const corners=kind==='pause'?'<div class="guard-corners" aria-hidden="true">'+[0,1,2,3].map(i=>`<span class="guard-corner corner-${i}" data-guard-corner="${i}"></span>`).join('')+'</div>':'';
-  $('#overlay-root').innerHTML=`<div class="veil">${corners}<section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">${html}</section></div>`;
-  requestAnimationFrame(()=>{(document.querySelector('#overlay-root button')||document.querySelector('#overlay-root .modal'))?.focus();});
+  $('#overlay-root').innerHTML=`<div class="veil${kind==='pause'?' guard-veil':''}">${corners}<section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">${html}</section></div>`;
+  if(kind==='pause')syncGuardViewport();
+  requestAnimationFrame(()=>{
+    if(modalKind!==kind)return;
+    // Do not reopen an iPad keyboard or move its viewport on every guard redraw.
+    if(kind==='pause'&&mobileGuard){syncGuardViewport();if(firstPause)document.querySelector('#overlay-root .modal')?.focus({preventScroll:true});}
+    else (document.querySelector('#overlay-root button')||document.querySelector('#overlay-root .modal'))?.focus({preventScroll:true});
+  });
 }
-function clearOverlay() {
+function clearOverlay(restoreFocus=true) {
   resetGuardGesture();
   modalKind='';$('#main').inert=false;document.body.style.overflow='';$('#overlay-root').innerHTML='';
-  if(focusBeforeModal?.isConnected)focusBeforeModal.focus({preventScroll:true});focusBeforeModal=null;
+  if(restoreFocus&&focusBeforeModal?.isConnected)focusBeforeModal.focus({preventScroll:true});focusBeforeModal=null;
+  if(!restoreFocus)$('#main').focus({preventScroll:true});
 }
 function showConfirm(missing) {
   showOverlay('confirm',`<div class="eyebrow">Odevzdání sekce ${state.current+1}</div><h2 id="modal-title">Uzamknout odpovědi?</h2><p>Po odevzdání už odpovědi v této sekci nezměníš. Zobrazí se body a stav odpovědí. Správná řešení a vysvětlení budou dostupné v dobrovolném rozboru po celém testu.</p>${missing?`<div class="notice pink">Nevyplněných položek: <strong>${missing}</strong>. Za každou získáš 0 bodů.</div>`:'<div class="notice teal">Všechny položky mají odpověď. Správnost se vyhodnotí až po odevzdání.</div>'}<div class="btnrow"><button class="btn secondary" type="button" data-action="cancel-submit">Ještě zkontrolovat</button><button class="btn primary" type="button" data-action="confirm-submit">Odevzdat a uzamknout</button></div>`);
 }
 function showPause(message='') {
   const authorized=guardAuthorized();
-  showOverlay('pause',`<div class="eyebrow">Práce je přerušená</div><h2 id="modal-title">${authorized?'Učitelské odemčení.':'Test je pozastavený.'}</h2><p>${authorized?'Potvrďte pokračování ve stejném pokusu. Okno musí být plně zobrazené a aktivní.':'Odpovědi zůstaly uložené. Vrať okno do plné velikosti a požádej učitele o odemčení.'}</p><p class="small">Přerušení je součástí protokolu pro učitele. Body za odpovědi se nemění.</p>${message?`<div class="notice pink">${h(message)}</div>`:''}${authorized?'<div class="btnrow"><button class="btn primary wide" type="button" data-action="resume-guard">Odemknout a pokračovat →</button></div>':'<div class="notice teal">Čeká se na učitele. Obnovení stránky tuto blokaci neodstraní.</div>'}`);
+  showOverlay('pause',`<div class="eyebrow">Práce je přerušená</div><h2 id="modal-title">${authorized?'Učitelské odemčení.':'Test je pozastavený.'}</h2><p>${authorized?'Potvrďte pokračování ve stejném pokusu. Test musí být viditelný; pokud je okno zúžené, nejprve ověřte jeho stav.':'Odpovědi zůstaly uložené. Vrať okno do plné velikosti a požádej učitele o odemčení.'}</p><p class="small">Přerušení je součástí protokolu pro učitele. Body za odpovědi se nemění.</p>${message?`<div class="notice pink">${h(message)}</div>`:''}${authorized?'<div class="btnrow"><button class="btn primary wide" type="button" data-action="resume-guard">Odemknout a pokračovat →</button></div>':'<div class="notice teal">Čeká se na učitele. Obnovení stránky tuto blokaci neodstraní.</div>'}<div class="btnrow"><button class="btn ghost smallbtn" type="button" data-action="emergency">Záchranný záznam pro učitele</button></div>`);
 }
 function renderOtherTab() {
   showOverlay('other',`<div class="eyebrow">Jeden aktivní pokus</div><h2 id="modal-title">Test už je otevřený.</h2><p>Pokračuj v původní kartě. Tato karta nemůže měnit odpovědi.</p><p>Pokud jsi původní kartu zavřel, ověř stav znovu. Při nouzové obnově může uvolnění zámku chvíli trvat.</p><div class="btnrow"><button class="btn primary" type="button" data-action="reload-state">Znovu ověřit stav</button></div>`);
